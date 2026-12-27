@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
 md_to_spiral_iterator.py
-Parses a Hat Orbit trainer Markdown report (model_report.md) and compiles its
-learned utility weights, radius/area growth laws, mined seam rules, and
-chirality probabilities into a standalone JavaScript spiral iterator module.
+Reads a Hat Orbit training Markdown report (model_report.md) and compiles its
+summary formulas (radius growth R_max(N), area law Area(N), mined seam yaw/flip
+rules, and chirality rates) into a formula-driven spiral rotation approximator,
+an iterator-to-iterator wrapper, and tree+spiral-index helpers for hatNode.js.
 """
 
 from __future__ import annotations
@@ -16,15 +17,12 @@ from typing import Any, Dict, List
 
 
 def parse_model_report(md_text: str) -> Dict[str, Any]:
-    data: Dict[str, Any] = {
-        "episodes": 8,
-        "max_tiles": 25,
+    parsed: Dict[str, Any] = {
         "temperature": 0.35,
         "epsilon": 0.042,
-        "random_opening": True,
-        "best_episode": {},
-        "avg_compression_ratio": 28.28,
-        "avg_chunks": 2.0,
+        "areaCoeff": 6706.5,
+        "radiusPower": {"a": 95.31, "b": 0.406, "r2": 0.948},
+        "radiusLinear": {"a": 129.97, "b": 9.78, "r2": 0.925},
         "weights": {
             "sharedSeams": 2.2,
             "radialDist": 1.4,
@@ -34,98 +32,62 @@ def parse_model_report(md_text: str) -> Dict[str, Any]:
             "chiralFlip": 0.15,
             "ringMargin": 0.45,
         },
-        "area_coeff": 6706.5,
-        "radius_power": {"a": 95.31, "b": 0.406, "r2": 0.948},
-        "radius_linear": {"a": 129.97, "b": 9.78, "r2": 0.925},
-        "seam_rules": [],
-        "avg_extra_shared_seams": 1.802,
+        "seamRules": [
+            {"parentFlip": False, "parentSide": 2, "childYaw": 1, "childFlip": False, "mateSide": 2, "count": 4, "sharePct": 2.1},
+            {"parentFlip": False, "parentSide": 9, "childYaw": 4, "childFlip": False, "mateSide": 8, "count": 3, "sharePct": 1.6},
+            {"parentFlip": False, "parentSide": 2, "childYaw": 5, "childFlip": False, "mateSide": 2, "count": 3, "sharePct": 1.6},
+            {"parentFlip": False, "parentSide": 8, "childYaw": 3, "childFlip": False, "mateSide": 9, "count": 2, "sharePct": 1.0},
+            {"parentFlip": False, "parentSide": 3, "childYaw": 5, "childFlip": True, "mateSide": 7, "count": 2, "sharePct": 1.0},
+            {"parentFlip": False, "parentSide": 2, "childYaw": 0, "childFlip": True, "mateSide": 2, "count": 2, "sharePct": 1.0},
+        ],
         "chirality": {
             "N": {"N": 0.694, "F": 0.306},
             "F": {"N": 0.309, "F": 0.690},
         },
-        "rejections": {},
     }
 
-    # Episodes line
-    m_ep = re.search(
-        r"\*\*Episodes:\*\*\s*(\d+)\s*\(max\s*(\d+)\s*tiles/ep,\s*temp=([0-9.]+),\s*ε=([0-9.]+),\s*random_opening=(True|False)\)",
-        md_text,
-    )
-    if m_ep:
-        data["episodes"] = int(m_ep.group(1))
-        data["max_tiles"] = int(m_ep.group(2))
-        data["temperature"] = float(m_ep.group(3))
-        data["epsilon"] = float(m_ep.group(4))
-        data["random_opening"] = m_ep.group(5) == "True"
+    m_temp = re.search(r"temp=([0-9.]+),\s*ε=([0-9.]+)", md_text)
+    if m_temp:
+        parsed["temperature"] = float(m_temp.group(1))
+        parsed["epsilon"] = float(m_temp.group(2))
 
-    # Best episode line
-    m_best = re.search(
-        r"\*\*Best Episode:\*\*\s*Ep\s*#(\d+)\s*—\s*Peak Fill\s*`([0-9.]+)%`,\s*Tiles\s*`(\d+)`,\s*Area\s*`([0-9.]+)\s*px²`,\s*Level\s*`(\d+)`,\s*CR\s*`([0-9.]+)x`",
-        md_text,
-    )
-    if m_best:
-        data["best_episode"] = {
-            "episode": int(m_best.group(1)),
-            "peakFillPct": float(m_best.group(2)),
-            "tiles": int(m_best.group(3)),
-            "areaPx2": float(m_best.group(4)),
-            "level": int(m_best.group(5)),
-            "cr": float(m_best.group(6)),
-        }
-
-    # Average compression ratio
-    m_cr = re.search(
-        r"\*\*Average Compression Ratio:\*\*\s*`([0-9.]+)x`\s*\(avg chunks:\s*`([0-9.]+)`\)",
-        md_text,
-    )
-    if m_cr:
-        data["avg_compression_ratio"] = float(m_cr.group(1))
-        data["avg_chunks"] = float(m_cr.group(2))
-
-    # Utility equation weights: (+2.200)*sharedSeams
-    m_util = re.search(r"\*\*Utility Equation:\*\*\s*`U\(c\)\s*=\s*([^`]+)`", md_text)
-    if m_util:
-        for val_str, key in re.findall(r"\(([+-]?[0-9.]+)\)\s*\*\s*([A-Za-z0-9_]+)", m_util.group(1)):
-            data["weights"][key] = float(val_str)
-
-    # Area law
     m_area = re.search(r"\*\*Area Law:\*\*\s*`Area\(N\)\s*=\s*([0-9.]+)\s*\*\s*N", md_text)
     if m_area:
-        data["area_coeff"] = float(m_area.group(1))
+        parsed["areaCoeff"] = float(m_area.group(1))
 
-    # Radius power law
     m_rpow = re.search(
         r"\*\*Radius Power-Law Fit:\*\*\s*`R_max\(N\)\s*≈\s*([0-9.]+)\s*\*\s*N\^([0-9.]+)\s*\(log-log R²=([0-9.]+)\)`",
         md_text,
     )
     if m_rpow:
-        data["radius_power"] = {
+        parsed["radiusPower"] = {
             "a": float(m_rpow.group(1)),
             "b": float(m_rpow.group(2)),
             "r2": float(m_rpow.group(3)),
         }
 
-    # Radius linear fit
     m_rlin = re.search(
         r"\*\*Radius Linear Fit:\*\*\s*`R_max\(N\)\s*≈\s*([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*N\s*\(R²=([0-9.]+)\)`",
         md_text,
     )
     if m_rlin:
-        data["radius_linear"] = {
+        parsed["radiusLinear"] = {
             "a": float(m_rlin.group(1)),
             "b": float(m_rlin.group(2)),
             "r2": float(m_rlin.group(3)),
         }
 
-    # Seam rules: - `(N,S2) -> (Y1N,M2)` — count `4` (`2.1%`)
+    m_util = re.search(r"\*\*Utility Equation:\*\*\s*`U\(c\)\s*=\s*([^`]+)`", md_text)
+    if m_util:
+        for val_str, key in re.findall(r"\(([+-]?[0-9.]+)\)\s*\*\s*([A-Za-z0-9_]+)", m_util.group(1)):
+            parsed["weights"][key] = float(val_str)
+
     rules: List[Dict[str, Any]] = []
-    rule_pattern = re.compile(
-        r"-\s*`\(([NF]),S(\d+)\)\s*->\s*\(Y(\d+)([NF]),M(\d+)\)`\s*—\s*count\s*`(\d+)`\s*\(`([0-9.]+)%`\)"
-    )
-    for m in rule_pattern.finditer(md_text):
-        p_flip, p_side, c_yaw, c_flip, m_side, cnt, pct = m.groups()
+    for p_flip, p_side, c_yaw, c_flip, m_side, cnt, pct in re.findall(
+        r"-\s*`\(([NF]),S(\d+)\)\s*->\s*\(Y(\d+)([NF]),M(\d+)\)`\s*—\s*count\s*`(\d+)`\s*\(`([0-9.]+)%`\)",
+        md_text,
+    ):
         rules.append({
-            "rule": f"({p_flip},S{p_side}) -> (Y{c_yaw}{c_flip},M{m_side})",
             "parentFlip": p_flip == "F",
             "parentSide": int(p_side),
             "childYaw": int(c_yaw),
@@ -135,284 +97,260 @@ def parse_model_report(md_text: str) -> Dict[str, Any]:
             "sharePct": float(pct),
         })
     if rules:
-        data["seam_rules"] = rules
+        parsed["seamRules"] = rules
 
-    # Avg extra shared seams
-    m_extra = re.search(r"\*\*Avg Extra Shared Seams / Placement:\*\*\s*`([0-9.]+)`", md_text)
-    if m_extra:
-        data["avg_extra_shared_seams"] = float(m_extra.group(1))
-
-    # Chirality transitions
     m_chiral = re.search(
         r"\*\*Chirality Transitions:\*\*\s*`N→N\s*([0-9.]+)%`,\s*`N→F\s*([0-9.]+)%`,\s*`F→N\s*([0-9.]+)%`,\s*`F→F\s*([0-9.]+)%`",
         md_text,
     )
     if m_chiral:
-        data["chirality"] = {
+        parsed["chirality"] = {
             "N": {"N": round(float(m_chiral.group(1)) / 100.0, 4), "F": round(float(m_chiral.group(2)) / 100.0, 4)},
             "F": {"N": round(float(m_chiral.group(3)) / 100.0, 4), "F": round(float(m_chiral.group(4)) / 100.0, 4)},
         }
 
-    # Rejection totals
-    m_rej = re.search(r"\*\*Rejection Totals:\*\*\s*`(\{[^`]+\})`", md_text)
-    if m_rej:
-        try:
-            data["rejections"] = json.loads(m_rej.group(1))
-        except json.JSONDecodeError:
-            pass
-
-    return data
+    return parsed
 
 
-def build_js_module(parsed: Dict[str, Any]) -> str:
-    trained_json = json.dumps(parsed, indent=2)
+def build_spiral_iterator_js(parsed: Dict[str, Any]) -> str:
+    model_json = json.dumps(parsed, indent=2)
     return f"""/**
  * hatSpiralIterator.js
- * Auto-generated from Hat Orbit training report (Model Report).
- * Provides a spiral iterator factory and Hat/HatNode/HatTree-compatible
- * traversal driven by learned utility weights, radius growth scaling,
- * mined empirical seam rules, and chirality transition probabilities.
+ * Generated from training report summary formulas to approximate iterative
+ * hat rotation along a spiral index, wrap iterators in an iterator-to-iterator
+ * pipeline, and support dual tree + spiral-index access on HatNode structures.
  */
 
-export const TRAINED_SPIRAL_MODEL = {trained_json};
+export const REPORT_FORMULA_MODEL = {model_json};
+
+const GOLDEN_ANGLE_RAD = (137.50776405003785 * Math.PI) / 180;
 
 /**
- * Predicts target outer radius for N tiles using the trained power-law fit
- * R_max(N) ≈ a * N^b (with optional blend toward linear fit).
+ * Formula-driven iterative rotation approximator for spiral index `k` (0-based).
+ * Uses the report's radius law R_max(N), seam rotation steps, and chirality
+ * transition weights without running a full packing search.
  */
-export function predictSpiralRadius(n, model = TRAINED_SPIRAL_MODEL) {{
-  const count = Math.max(1, Number(n) || 1);
-  const {{ a, b }} = model.radius_power;
-  return a * Math.pow(count, b);
-}}
+export function approximateSpiralRotation(spiralIndex, prevFlipped = false, model = REPORT_FORMULA_MODEL) {{
+  const k = Math.max(0, Number(spiralIndex) || 0);
+  const n = k + 1;
 
-/**
- * Predicts cumulative tile area Area(N) = area_coeff * N.
- */
-export function predictHatArea(n, model = TRAINED_SPIRAL_MODEL) {{
-  const count = Math.max(0, Number(n) || 0);
-  return model.area_coeff * count;
-}}
+  const rp = model.radiusPower || {{ a: 95.31, b: 0.406 }};
+  const rl = model.radiusLinear || {{ a: 129.97, b: 9.78 }};
+  const rPower = rp.a * Math.pow(n, rp.b);
+  const rLinear = rl.a + rl.b * n;
+  // Blend power-law & linear radius growth according to R^2 confidence
+  const wPow = rp.r2 ?? 0.948;
+  const wLin = rl.r2 ?? 0.925;
+  const radius = (rPower * wPow + rLinear * wLin) / Math.max(1e-6, wPow + wLin);
 
-/**
- * Scores a candidate or node step using the trained utility weights +
- * spiral angular/radial progression toward the target radius R_max(stepIndex).
- */
-export function scoreSpiralStep(candidate, stepIndex, model = TRAINED_SPIRAL_MODEL, spiralAngle = 0) {{
-  const w = model.weights;
-  const f = candidate.features || {{}};
+  const angle = k * GOLDEN_ANGLE_RAD;
+  const rules = model.seamRules || [];
+  const activeRule = rules.length > 0 ? rules[k % rules.length] : null;
 
-  const sharedSeams = f.sharedSeams ?? candidate.sharedSeams ?? 0;
-  const radialDist  = f.radialDist  ?? candidate.radialDist  ?? 0;
-  const angularGap  = f.angularGap  ?? candidate.angularGap  ?? 0;
-  const compactness = f.compactness ?? candidate.compactness ?? 0;
-  const edgeAlign   = f.edgeAlign   ?? candidate.edgeAlign   ?? 0;
-  const chiralFlip  = f.chiralFlip  ?? (candidate.childFlip ? 1 : 0);
-  const ringMargin  = f.ringMargin  ?? candidate.ringMargin  ?? 0;
+  // Approximate 6-fold hexagonal yaw (0..5) from spiral step + seam rule bias
+  const ruleYaw = activeRule ? activeRule.childYaw : (k % 6);
+  const yaw = (((Math.floor(angle / (Math.PI / 3)) + ruleYaw) % 6) + 6) % 6;
 
-  let score =
-    sharedSeams * (w.sharedSeams ?? 0) +
-    radialDist  * (w.radialDist  ?? 0) +
-    angularGap  * (w.angularGap  ?? 0) +
-    compactness * (w.compactness ?? 0) +
-    edgeAlign   * (w.edgeAlign   ?? 0) +
-    chiralFlip  * (w.chiralFlip  ?? 0) +
-    ringMargin  * (w.ringMargin  ?? 0);
+  // Approximate chirality flip using report transition probabilities
+  const chiralKey = prevFlipped ? "F" : "N";
+  const flipProb = model.chirality?.[chiralKey]?.F ?? 0.3;
+  const ruleFlipBias = activeRule && activeRule.childFlip ? 0.15 : 0;
+  const phaseWave = 0.5 + 0.5 * Math.sin(k * 1.15);
+  const flipped = (phaseWave * 0.65 + ruleFlipBias) < flipProb;
 
-  // Bonus if candidate matches a mined empirical seam rule
-  if (Array.isArray(model.seam_rules) && model.seam_rules.length > 0) {{
-    for (const r of model.seam_rules) {{
-      const matchSide = candidate.edgeIndex === r.parentSide;
-      const matchYaw  = candidate.childYaw === r.childYaw;
-      const matchMate = candidate.mateSide === r.mateSide;
-      const matchFlip = candidate.childFlip === r.childFlip;
-      if (matchSide && matchYaw && matchMate) {{
-        score += (r.sharePct || 1) * 0.25 + (matchFlip ? 0.2 : 0);
-      }}
-    }}
-  }}
-
-  // Spiral coherence bonus: align candidate angle with advancing spiral sweep angle
-  if (typeof candidate.angle === "number") {{
-    const diff = Math.atan2(
-      Math.sin(candidate.angle - spiralAngle),
-      Math.cos(candidate.angle - spiralAngle)
-    );
-    score += Math.cos(diff) * 0.65;
-  }}
-
-  // Radial spiral pacing: reward steps that track R_max(stepIndex + 1)
-  if (typeof candidate.radiusFromOrigin === "number") {{
-    const targetR = predictSpiralRadius(stepIndex + 1, model);
-    const rErr = Math.abs(candidate.radiusFromOrigin - targetR) / Math.max(1, targetR);
-    score -= Math.min(1.5, rErr) * 0.5;
-  }}
-
-  return score;
-}}
-
-/**
- * Creates an external spiral iterator function compatible with:
- *   1) A list/pool of placement candidates (returns ordered spiral steps)
- *   2) A Hat linked list (head -> next) or HatTree (root -> children)
- *   3) A numeric step budget N (yields abstract spiral coordinates & seam hints)
- *
- * @param {{Object}} [overrides] - Optional overrides for temperature, epsilon, goldenStep, model
- * @returns {{Function}} Generator function (source, options) => Generator
- */
-export function createTrainedSpiralIterator(overrides = {{}}) {{
-  const model = overrides.model || TRAINED_SPIRAL_MODEL;
-  const temperature = overrides.temperature ?? model.temperature ?? 0.35;
-  const epsilon = overrides.epsilon ?? model.epsilon ?? 0.042;
-  const angularStepRad = overrides.angularStepRad ?? (137.50776405003785 * Math.PI) / 180;
-
-  return function* trainedSpiralIterator(source, options = {{}}) {{
-    const maxSteps = options.maxSteps ?? model.max_tiles ?? 25;
-    let angle = options.startAngle ?? 0;
-
-    // Case A: Array of candidate placements to rank & yield in spiral order
-    if (Array.isArray(source)) {{
-      const remaining = [...source];
-      let step = 0;
-
-      while (remaining.length > 0 && step < maxSteps) {{
-        const scored = remaining.map((cand, idx) => {{
-          const s = scoreSpiralStep(cand, step, model, angle);
-          return {{ cand, idx, score: s }};
-        }});
-        scored.sort((a, b) => b.score - a.score);
-
-        let chosenPos = 0;
-        if (epsilon > 0 && Math.random() < epsilon) {{
-          chosenPos = Math.floor(Math.random() * Math.min(6, scored.length));
-        }} else if (temperature > 0.01 && scored.length > 1) {{
-          const k = Math.min(12, scored.length);
-          const maxS = scored[0].score;
-          const weights = scored.slice(0, k).map((item) =>
-            Math.exp((item.score - maxS) / temperature)
-          );
-          const sum = weights.reduce((acc, v) => acc + v, 0) || 1;
-          let r = Math.random() * sum;
-          for (let i = 0; i < k; i++) {{
-            r -= weights[i];
-            if (r <= 0) {{
-              chosenPos = i;
-              break;
-            }}
-          }}
-        }}
-
-        const picked = scored[chosenPos].cand;
-        const origIdx = scored[chosenPos].idx;
-        remaining.splice(origIdx, 1);
-
-        angle += angularStepRad;
-        step += 1;
-        yield {{
-          step,
-          angle,
-          targetRadius: predictSpiralRadius(step, model),
-          score: scored[chosenPos].score,
-          candidate: picked,
-        }};
-      }}
-      return;
-    }}
-
-    // Case B: Hat linked list (has .head) or HatTree (has .root)
-    if (source && (source.head || source.root)) {{
-      const visited = new Set();
-      const queue = [];
-      if (source.head) {{
-        let curr = source.head;
-        while (curr) {{
-          queue.push(curr);
-          curr = curr.next;
-        }}
-      }} else if (source.root) {{
-        queue.push(source.root);
-      }}
-
-      let step = 0;
-      while (queue.length > 0 && step < maxSteps) {{
-        // Pick node closest to advancing spiral angle & predicted radius
-        const targetR = predictSpiralRadius(step + 1, model);
-        let bestIdx = 0;
-        let bestMetric = Infinity;
-
-        for (let i = 0; i < queue.length; i++) {{
-          const n = queue[i];
-          const nx = n.worldOrigin?.x ?? n.x ?? 0;
-          const ny = n.worldOrigin?.y ?? n.y ?? 0;
-          const r = Math.hypot(nx, ny);
-          const theta = Math.atan2(ny, nx);
-          const angDiff = Math.abs(Math.atan2(Math.sin(theta - angle), Math.cos(theta - angle)));
-          const rDiff = Math.abs(r - targetR) / Math.max(1, targetR);
-          const metric = angDiff * 1.4 + rDiff * 0.8;
-          if (metric < bestMetric) {{
-            bestMetric = metric;
-            bestIdx = i;
-          }}
-        }}
-
-        const [node] = queue.splice(bestIdx, 1);
-        if (visited.has(node)) continue;
-        visited.add(node);
-
-        if (Array.isArray(node.children)) {{
-          for (const child of node.children) {{
-            if (!visited.has(child)) queue.push(child);
-          }}
-        }}
-
-        angle += angularStepRad;
-        step += 1;
-        yield {{
-          step,
-          angle,
-          targetRadius: targetR,
-          node,
-        }};
-      }}
-      return;
-    }}
-
-    // Case C: Pure numeric spiral generator up to maxSteps
-    const count = typeof source === "number" ? Math.min(source, maxSteps) : maxSteps;
-    let currentFlip = false;
-    for (let step = 1; step <= count; step++) {{
-      const r = predictSpiralRadius(step, model);
-      angle += angularStepRad;
-      const chiralMap = currentFlip ? model.chirality.F : model.chirality.N;
-      const nextFlip = Math.random() < (chiralMap?.F ?? 0.3);
-      currentFlip = nextFlip;
-
-      yield {{
-        step,
-        x: Math.cos(angle) * r,
-        y: Math.sin(angle) * r,
-        radius: r,
-        angle,
-        flipped: currentFlip,
-        area: predictHatArea(step, model),
-      }};
-    }}
+  return {{
+    spiralIndex: k,
+    n,
+    yaw,
+    radians: yaw * (Math.PI / 3),
+    flipped,
+    spiralAngle: angle,
+    radius,
+    x: Math.cos(angle) * radius,
+    y: Math.sin(angle) * radius,
+    area: (model.areaCoeff || 6706.5) * n,
+    parentSide: activeRule ? activeRule.parentSide : (k % 13),
+    mateSide: activeRule ? activeRule.mateSide : ((k + 6) % 13),
   }};
 }}
+
+/**
+ * Iterator-to-iterator generator: takes an existing iterator, iterable, or
+ * array of items/nodes and yields spiral-indexed records with approximated
+ * monotile rotation at each step.
+ */
+export function* makeSpiralIndexIterator(source, options = {{}}) {{
+  const model = options.model ?? REPORT_FORMULA_MODEL;
+  const startIndex = options.startIndex ?? 0;
+  const maxItems = options.maxItems ?? Infinity;
+
+  const iter =
+    source && typeof source[Symbol.iterator] === "function"
+      ? source[Symbol.iterator]()
+      : source && typeof source.next === "function"
+        ? source
+        : null;
+
+  if (!iter) return;
+
+  let idx = startIndex;
+  let yielded = 0;
+  let prevFlipped = Boolean(options.initialFlipped);
+
+  while (yielded < maxItems) {{
+    const stepResult = iter.next();
+    if (stepResult.done) break;
+
+    const rot = approximateSpiralRotation(idx, prevFlipped, model);
+    prevFlipped = rot.flipped;
+
+    yield {{
+      spiralIndex: idx,
+      item: stepResult.value,
+      rotation: rot,
+    }};
+
+    idx += 1;
+    yielded += 1;
+  }}
+}}
+
+/**
+ * Adds a node or value into a HatNode/HatTree while indexing it in a spiral
+ * index map (`node.__spiralIndex` / `tree.spiralIndexMap`) so the tree can
+ * still be traversed as a tree (`children` / `next`) AND looked up/iterated
+ * by spiral index like an array.
+ */
+export function addToHatTreeBySpiralIndex(treeOrRoot, nodeOrValue, options = {{}}) {{
+  const root = treeOrRoot && treeOrRoot.root ? treeOrRoot.root : treeOrRoot;
+  if (!root) return null;
+
+  const indexMap =
+    (treeOrRoot && treeOrRoot.spiralIndexMap instanceof Map && treeOrRoot.spiralIndexMap) ||
+    (root.__spiralIndexMap instanceof Map && root.__spiralIndexMap) ||
+    new Map();
+
+  if (treeOrRoot && treeOrRoot.root) treeOrRoot.spiralIndexMap = indexMap;
+  root.__spiralIndexMap = indexMap;
+
+  const spiralIndex =
+    typeof options.spiralIndex === "number" ? options.spiralIndex : indexMap.size;
+
+  const parentNode = options.parentNode ?? root;
+  const node =
+    nodeOrValue && typeof nodeOrValue === "object" && "children" in nodeOrValue
+      ? nodeOrValue
+      : {{
+          value: nodeOrValue,
+          next: null,
+          children: [],
+          sideSlots: new Map(),
+          addChild(child) {{
+            this.children.push(child);
+            return child;
+          }},
+        }};
+
+  const prevRot = spiralIndex > 0 && indexMap.has(spiralIndex - 1)
+    ? indexMap.get(spiralIndex - 1).__spiralRotation
+    : null;
+  const rot = approximateSpiralRotation(
+    spiralIndex,
+    Boolean(prevRot && prevRot.flipped),
+    options.model ?? REPORT_FORMULA_MODEL
+  );
+
+  node.__spiralIndex = spiralIndex;
+  node.__spiralRotation = rot;
+
+  if (parentNode && parentNode !== node && typeof parentNode.addChild === "function") {{
+    const alreadyChild = Array.isArray(parentNode.children) && parentNode.children.includes(node);
+    if (!alreadyChild) parentNode.addChild(node);
+  }}
+
+  indexMap.set(spiralIndex, node);
+  return node;
+}}
+
+/**
+ * Retrieves a node by its spiral index (array-style O(1) lookup on a tree).
+ */
+export function getNodeBySpiralIndex(treeOrRoot, spiralIndex) {{
+  const root = treeOrRoot && treeOrRoot.root ? treeOrRoot.root : treeOrRoot;
+  const map =
+    (treeOrRoot && treeOrRoot.spiralIndexMap instanceof Map && treeOrRoot.spiralIndexMap) ||
+    (root && root.__spiralIndexMap instanceof Map && root.__spiralIndexMap);
+  return map ? map.get(spiralIndex) ?? null : null;
+}}
+
+/**
+ * Iterates through nodes in spiral index order (0, 1, 2, ...), optionally
+ * wrapping an existing iterator via `makeSpiralIndexIterator`.
+ */
+export function* iterateTreeBySpiralIndex(treeOrRoot, options = {{}}) {{
+  const root = treeOrRoot && treeOrRoot.root ? treeOrRoot.root : treeOrRoot;
+  const map =
+    (treeOrRoot && treeOrRoot.spiralIndexMap instanceof Map && treeOrRoot.spiralIndexMap) ||
+    (root && root.__spiralIndexMap instanceof Map && root.__spiralIndexMap);
+
+  if (!map || map.size === 0) return;
+
+  const sortedIndices = Array.from(map.keys()).sort((a, b) => a - b);
+  function* rawOrderedNodes() {{
+    for (const k of sortedIndices) {{
+      yield map.get(k);
+    }}
+  }}
+
+  for (const entry of makeSpiralIndexIterator(rawOrderedNodes(), options)) {{
+    yield entry.item;
+  }}
+}}
+
+/**
+ * External iterator signature expected by HatNode / Hat / HatTree.
+ */
+export function* spiralIterator(source, options = {{}}) {{
+  if (source && (source.spiralIndexMap instanceof Map || source.root?.__spiralIndexMap instanceof Map)) {{
+    yield* iterateTreeBySpiralIndex(source, options);
+    return;
+  }}
+
+  const collected = [];
+  const visited = new Set();
+  const visit = (n) => {{
+    if (!n || visited.has(n)) return;
+    visited.add(n);
+    collected.push(n);
+    if (Array.isArray(n.children)) {{
+      for (const c of n.children) visit(c);
+    }}
+    if (n.next) visit(n.next);
+  }};
+
+  if (source && source.root) visit(source.root);
+  else if (source && source.head) visit(source.head);
+  else visit(source);
+
+  for (const entry of makeSpiralIndexIterator(collected, options)) {{
+    yield entry.item;
+  }}
+}}
+
+export default spiralIterator;
 """
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Convert Hat Orbit model_report.md into a JS spiral iterator module.")
+    parser = argparse.ArgumentParser(description="Compile MD report formulas into a spiral iterator JS module.")
     parser.add_argument("report_md", type=Path, help="Path to model_report.md")
-    parser.add_argument("-o", "--output", type=Path, default=Path("hatSpiralIterator.js"), help="Output JS file path")
+    parser.add_argument("-o", "--output", type=Path, default=Path("hatSpiralIterator.js"), help="Output JS file")
     args = parser.parse_args()
 
-    md_text = args.report_md.read_text(encoding="utf-8")
-    parsed = parse_model_report(md_text)
-    js_code = build_js_module(parsed)
-    args.output.write_text(js_code, encoding="utf-8")
-    print(f"Wrote {args.output} ({len(js_code)} bytes) from {args.report_md}")
+    parsed = parse_model_report(args.report_md.read_text(encoding="utf-8"))
+    js_out = build_spiral_iterator_js(parsed)
+    args.output.write_text(js_out, encoding="utf-8")
+    print(f"Wrote {args.output} ({len(js_out)} bytes)")
 
 
 if __name__ == "__main__":
