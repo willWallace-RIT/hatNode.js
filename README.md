@@ -17,9 +17,9 @@ A dual-navigation data structure and external spiral-iterator pipeline designed 
 
 ## Pairing with Hat Orbit Trainer & GitHub
 
-This structure is designed to work alongside the **Hat Orbit** trainer pipeline and your open-source repositories on GitHub:
+This structure is designed to work alongside the **Hat agent** trainer pipeline and an open-source repositories on GitHub:
 
-* **GitHub Profile**: [https://github.com/willWallace-RIT](https://github.com/willWallace-RIT)
+* **GitHub Profile**:[[https://github.com/willWallace-RIT/hat-Agent-Trainer](https://github.com/willWallace-RIT/hat-Agent-Trainer)]
 * **Workflow**:
   1. Run the Hat Orbit trainer to produce a training report (`model_report.md`) containing the learned utility weights, radius/area growth formulas, seam rules, and chirality transition probabilities.
   2. Run `md_to_spiral_iterator.py` on the report to generate `hatSpiralIterator.js` with the formula-driven spiral rotation approximator (`approximateSpiralRotation`), iterator-to-iterator wrapper (`makeSpiralIndexIterator`), and spiral index helpers.
