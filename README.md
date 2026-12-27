@@ -1,6 +1,6 @@
 # Hat Node & Spiral Iterator (`hatNode.js` + `hatSpiralIterator.js`)
 
-A dual-navigation data structure and external spiral-iterator pipeline designed around the **HatNode** class so a single collection of hat nodes can be navigated as a **tree**, a **linked list**, and a **spiral-indexed array** simultaneously—while pairing with the **Hat Orbit** trainer and your open-source GitHub repository ([github.com/willWallace-RIT](https://github.com/willWallace-RIT)).
+A dual-navigation data structure and external spiral-iterator pipeline designed around the **HatNode** class so a single collection of hat nodes can be navigated as a **tree**, a **linked list**, and a **spiral-indexed array** simultaneously—while pairing with the **Hat Orbit** trainer and your open-source GitHub repository [[https://github.com/willWallace-RIT/hat-Agent-Trainer](https://github.com/willWallace-RIT/hat-Agent-Trainer)]
 
 ---
 
